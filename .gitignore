@@ -1,0 +1,12 @@
+.idea
+venv
+src/settings.dev.json
+.env
+/src/volvo2mqtt.log
+/src/volvo2mqtt.log.1
+
+# Laufzeitdaten (Token, Verlauf, GUI-Einstellungen)
+data/
+src/.token
+__pycache__/
+.pytest_cache/

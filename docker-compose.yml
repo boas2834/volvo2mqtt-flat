@@ -1,0 +1,30 @@
+# Stack für Portainer / Dockhand oder "docker compose up -d"
+# Vorher einmal das Image bauen (siehe ANLEITUNG.md):
+#   docker build -t volvo2mqtt-flat:latest /opt/docker/volvo2mqtt-flat
+services:
+  volvo2mqtt:
+    image: volvo2mqtt-flat:latest
+    container_name: volvo2mqtt
+    restart: unless-stopped        # stürzt bei Login-Problemen nicht mehr ab, wartet stattdessen
+    ports:
+      - "8099:8099"                # Web-GUI: http://<docker-host>:8099 (links bei Bedarf anderen Port wählen)
+    volumes:
+      - /opt/docker/volvo2mqtt/data:/data   # Token, Verlauf, GUI-Einstellungen
+    environment:
+      TZ: Europe/Berlin
+      # --- Volvo-Konto ---
+      VOLVO_USERNAME: deine@email.de
+      VOLVO_PASSWORD: dein-volvo-passwort
+      VOLVO_VIN: DEINE_VIN
+      VOLVO_VCC_API_KEY: dein-vcc-api-key          # bis zu 3, mit Komma getrennt
+      # --- MQTT-Broker (ioBroker mqtt.0) ---
+      MQTT_HOST: 192.168.1.10
+      MQTT_PORT: 1883
+      MQTT_USER: ""
+      MQTT_PASSWORD: ""
+      # --- Optionen ---
+      CAR_NAME: XC40               # Topics: volvo/XC40/...
+      MQTT_PREFIX: volvo
+      UPDATE_INTERVAL: 300         # Sekunden, mindestens 60
+      HA_DISCOVERY: "false"        # true = zusätzlich die alten homeassistant/...-Topics
+      # WEB_PASSWORD: geheim       # optional: Passwort für die Web-GUI
