@@ -19,6 +19,10 @@ Eigene Version von [volvo2mqtt](https://github.com/Dielee/volvo2mqtt) (Dielee, M
 | `volvo/status` | `running`, `waiting_for_otp`, `login_required`, `error`, `starting` |
 | `volvo/error` | Fehlertext (leer, wenn alles läuft) |
 | `volvo/online` | `true` / `false` |
+| `volvo/token_expires` | ab wann ein neuer OTP-Login nötig ist (ISO, leer = unbekannt) |
+| `volvo/token_expires_in_days` | ganze Tage bis dahin (negativ = überfällig) |
+| `volvo/token_expires_source` | `volvo` (von Volvo gemeldet), `estimated` (Login + 90 Tage) oder `unknown` |
+| `volvo/access_token_expires` | kurzlebiger Zugriffstoken (erneuert sich alle 30 min selbst, nur zur Info) |
 | `volvo/XC40/<wert>` | z. B. `battery_charge_level`, `electric_range`, `odometer`, `charging_system_status`, `charging_connection_status`, `estimated_charging_time`, `average_energy_consumption`, `climate_status`, `lock_status`, Türen, Fenster, Reifen … |
 | `volvo/XC40/<wert>_timestamp` | wann das Auto den Wert gemeldet hat (UTC, ISO) |
 | `volvo/XC40/last_update`, `…/last_update_ts` | letzte Abfrage bei Volvo (ISO bzw. Millisekunden) |
@@ -70,9 +74,23 @@ In ioBroker erscheinen die Werte unter `mqtt.0.volvo.XC40.*`.
 | `UPDATE_INTERVAL` | Abfrage alle … Sekunden (≥ 60) | 300 |
 | `HA_DISCOVERY` | `true` = zusätzlich die Home-Assistant-Topics | `false` |
 | `WEB_PORT` / `WEB_PASSWORD` | Port und optionales Passwort der Web-GUI | 8099 / keins |
+| `TOKEN_VALID_DAYS` | angenommene Gültigkeit des Logins in Tagen, falls Volvo kein Ablaufdatum meldet | 90 |
+| `TOKEN_WARN_DAYS` | ab so vielen Resttagen Warnung im Log und in der GUI | 14 |
 | `LOCALE`, `DEBUG`, `TZ` | Sprache für Datumsangaben, ausführliches Log, Zeitzone | de, false, – |
 
 Die alten `CONF_…`-Variablen des Originals funktionieren weiterhin; die einfachen Variablen haben Vorrang.
+
+## Ablauf des Logins
+
+- Der **Zugriffstoken** gilt nur ca. 30 Minuten und wird automatisch erneuert. Er ist kein Grund zur Sorge.
+- Der **Refresh-Token** lässt sich laut Volvo höchstens ca. 3 Monate ab dem OTP-Login erneuern. Danach ist ein
+  neuer OTP-Login nötig. Volvo meldet dafür meist kein Datum. Der Container merkt sich deshalb den Login-Zeitpunkt
+  und schätzt den Ablauf (Login + `TOKEN_VALID_DAYS`). Bei einer älteren Token-Datei ohne Login-Zeitpunkt steht
+  „unbekannt“, bis einmal neu eingeloggt wurde.
+- Ab `TOKEN_WARN_DAYS` Resttagen: Warnung im Log (einmal täglich) und orange Hinweis in der GUI.
+- Ein neuer OTP-Login setzt die Frist zurück. Man kann ihn jederzeit vorziehen.
+- Der **VCC-API-Key** hat laut Volvo kein Ablaufdatum, das sich abfragen ließe. Die GUI zeigt nur, ob er
+  funktioniert oder das Tageskontingent aufgebraucht ist.
 
 ## Wenn der Login wieder ausfällt
 
