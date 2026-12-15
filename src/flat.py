@@ -5,6 +5,10 @@ Topics (prefix default "volvo", name default = VIN, or carName / carNames settin
   <prefix>/online                       true / false (LWT)
   <prefix>/status                       running | waiting_for_otp | login_required | error | starting
   <prefix>/error                        last error text ("" when ok)
+  <prefix>/token_expires                date/time from which a new OTP login is needed (ISO, "" = unknown)
+  <prefix>/token_expires_in_days        whole days until then (negative = overdue, "" = unknown)
+  <prefix>/token_expires_source         volvo | estimated | unknown
+  <prefix>/access_token_expires         short-lived access token (renews itself, ISO)
   <prefix>/<name>/<entity_id>           value, e.g. volvo/XC40/battery_charge_level -> 70
   <prefix>/<name>/<entity_id>_timestamp time the CAR reported this value (from Volvo API), ISO string
   <prefix>/<name>/last_update           time of the last successful poll, ISO string
@@ -78,6 +82,9 @@ state = {
     "cars": {},          # vin -> {"name":..., "values": {id: {"value":..., "car_ts":..., "unit":..., "name":...}}}
     "scopes": [],        # vom Volvo-Login tatsächlich erteilte Rechte
     "last_command": "",  # Ergebnis des letzten Befehls (Klima, Sperren …)
+    "login_at": None,             # Zeitpunkt des letzten OTP-Logins (epoch)
+    "login_expires_at": None,     # ab dann ist ein neuer OTP-Login nötig (epoch)
+    "login_expires_source": "unknown",
 }
 COMMAND_SCOPES = {"conve:climatization_start_stop": "Klima", "conve:lock": "Sperren", "conve:unlock": "Entsperren",
                   "conve:commands": "Befehle allgemein"}
@@ -300,3 +307,125 @@ def note_command(vin, url, status_code, data):
         state["last_command"] = text
     publish_value(vin, {"id": "last_command", "name": "Letzter Befehl"}, text)
     return ok
+
+
+# --------------------------------------------------------------------------- Ablauf des Logins (Refresh-Token)
+# Der Zugriffstoken (access token) gilt nur ca. 30 min und wird automatisch erneuert – unkritisch.
+# Kritisch ist der Refresh-Token: laut Volvo / Home-Assistant-Doku lässt er sich höchstens ca. 3 Monate
+# ab dem OTP-Login erneuern, danach ist ein neuer OTP-Login nötig. Volvo liefert dafür normalerweise
+# kein Ablaufdatum mit → Schätzung: Login-Zeitpunkt + TOKEN_VALID_DAYS.
+def _int_env(name, default):
+    try:
+        return int(os.environ.get(name, default))
+    except ValueError:
+        return default
+
+
+TOKEN_VALID_DAYS = _int_env("TOKEN_VALID_DAYS", 90)
+TOKEN_WARN_DAYS = _int_env("TOKEN_WARN_DAYS", 14)
+_last_expiry_log = {"day": None}
+
+
+def _jwt_payload(token):
+    if not isinstance(token, str) or token.count(".") != 2:
+        return {}
+    try:
+        import base64
+        part = token.split(".")[1]
+        data = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def login_time(data):
+    """Zeitpunkt des OTP-Logins: selbst gespeichert (login_at) oder auth_time aus id_token/access_token."""
+    if data.get("login_at"):
+        try:
+            return float(data["login_at"])
+        except (TypeError, ValueError):
+            pass
+    for key in ("id_token", "access_token"):
+        t = _jwt_payload(data.get(key)).get("auth_time")
+        if isinstance(t, (int, float)) and t > 0:
+            return float(t)
+    return None
+
+
+def login_expiry(data, now=None):
+    """(epoch | None, quelle) – wann der Refresh-Token nicht mehr erneuert werden kann."""
+    now = time.time() if now is None else now
+    for key in ("refresh_token_expires_in", "refresh_expires_in"):
+        try:
+            if data.get(key):
+                return now + float(data[key]), "volvo"
+        except (TypeError, ValueError):
+            pass
+    exp = _jwt_payload(data.get("refresh_token")).get("exp")
+    if isinstance(exp, (int, float)) and exp > 0:
+        return float(exp), "volvo"
+    t = login_time(data)
+    if t:
+        return t + TOKEN_VALID_DAYS * 86400, "estimated"
+    return None, "unknown"
+
+
+def note_login(data, previous=None, fresh_login=False):
+    """Vor dem Speichern der Token-Datei aufrufen: merkt den Login-Zeitpunkt in data["login_at"]
+    (neuer OTP-Login → jetzt; Erneuerung → aus der alten Datei übernehmen), setzt den Status und veröffentlicht ihn."""
+    if fresh_login:
+        data["login_at"] = time.time()
+    elif not data.get("login_at"):
+        t = login_time(previous or {}) or login_time(data)
+        if t:
+            data["login_at"] = t
+    exp, source = login_expiry(data)
+    with lock:
+        state["login_at"] = data.get("login_at")
+        state["login_expires_at"] = exp
+        state["login_expires_source"] = source
+    _last_expiry_log["day"] = None      # nach jedem Login/Refresh neu bewerten und loggen
+    check_login_expiry()
+    return data
+
+
+def _iso(ts):
+    return datetime.fromtimestamp(ts).astimezone().isoformat(timespec="seconds") if ts else ""
+
+
+def days_left(now=None):
+    exp = state["login_expires_at"]
+    if not exp:
+        return None
+    return int((exp - (time.time() if now is None else now)) // 86400)
+
+
+def check_login_expiry():
+    """Veröffentlicht das Ablaufdatum und warnt (höchstens einmal pro Tag) vor einem nötigen Neu-Login."""
+    with lock:
+        exp = state["login_expires_at"]
+        source = state["login_expires_source"]
+        access = state["token_expires_at"]
+    days = days_left()
+    _publish(f"{prefix()}/token_expires", _iso(exp))
+    _publish(f"{prefix()}/token_expires_in_days", "" if days is None else str(days))
+    _publish(f"{prefix()}/token_expires_source", source)
+    _publish(f"{prefix()}/access_token_expires", _iso(access))
+
+    today = datetime.now().date()
+    if _last_expiry_log["day"] == today:
+        return
+    _last_expiry_log["day"] = today
+    when = datetime.fromtimestamp(exp).strftime("%d.%m.%Y %H:%M") if exp else ""
+    hint = " (geschätzt: Login + %d Tage)" % TOKEN_VALID_DAYS if source == "estimated" else ""
+    if days is None:
+        logging.info("Ablauf des Volvo-Logins unbekannt (Login-Zeitpunkt nicht gespeichert). "
+                     "Nach dem nächsten OTP-Login wird er angezeigt.")
+    elif days < 0:
+        logging.error(f"Volvo-Login ist seit {when}{hint} vermutlich abgelaufen. Falls Volvo den Token ablehnt: "
+                      "in der Web-GUI 'Login starten' und den Code aus der E-Mail eingeben.")
+    elif days <= TOKEN_WARN_DAYS:
+        logging.warning(f"Volvo-Login läuft in {days} Tagen ab ({when}{hint}). Danach ist ein neuer OTP-Login nötig: "
+                        "Web-GUI 'Login starten' oder etwas an " + prefix() + "/login senden.")
+    else:
+        logging.info(f"Volvo-Login gültig bis {when}{hint}, noch {days} Tage.")

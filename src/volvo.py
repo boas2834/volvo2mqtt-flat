@@ -106,11 +106,12 @@ def _try_refresh_token(tok, token_path=None):
         data = oauth.refresh(tok, "vca-android/" + util.get_volvo_app_version())
         if "refresh_token" not in data:
             data["refresh_token"] = tok
-        util.save_to_json(data, token_path or util.get_token_path())
         session.headers.update({"authorization": "Bearer " + data["access_token"]})
         token_expires_at = datetime.now(util.TZ) + timedelta(seconds=(data["expires_in"] - 30))
         refresh_token = data["refresh_token"]
         flat.state["token_expires_at"] = token_expires_at.timestamp()
+        flat.note_login(data)
+        util.save_to_json(data, token_path or util.get_token_path())
         flat.note_token(data)
         logging.info("Login with pasted refresh token successful")
         return True
@@ -139,8 +140,9 @@ def _login_with_otp(token_path=None):
     session.headers.update({"authorization": "Bearer " + token_data["access_token"]})
     token_expires_at = datetime.now(util.TZ) + timedelta(seconds=(token_data["expires_in"] - 30))
     refresh_token = token_data["refresh_token"]
-    util.save_to_json(token_data, token_path or util.get_token_path())
     flat.state["token_expires_at"] = token_expires_at.timestamp()
+    flat.note_login(token_data, fresh_login=True)
+    util.save_to_json(token_data, token_path or util.get_token_path())
     flat.note_token(token_data)
     logging.info("OTP login successful")
 
@@ -181,13 +183,14 @@ def refresh_auth():
         else:
             logging.info("New refresh token found, updating!")
 
-        util.save_to_json(refresh_data, token_path)
         session.headers.update({"authorization": "Bearer " + refresh_data["access_token"]})
 
         global token_expires_at
         token_expires_at = datetime.now(util.TZ) + timedelta(seconds=(refresh_data["expires_in"] - 30))
         refresh_token = refresh_data["refresh_token"]
         flat.state["token_expires_at"] = token_expires_at.timestamp()
+        flat.note_login(refresh_data, previous=data)
+        util.save_to_json(refresh_data, token_path)
         flat.note_token(refresh_data)
         return True
     except oauth.OAuthError as e:

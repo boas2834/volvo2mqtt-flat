@@ -395,6 +395,7 @@ def update_loop():
                 send_heartbeat()
                 update_car_data()
                 flat.save_history()
+                flat.check_login_expiry()
                 if flat.state["status"] not in ("waiting_for_otp", "login_required"):
                     flat.set_status("running")
                 logging.info(f"Mqtt update done. Next run in {settings['updateInterval']} seconds.")

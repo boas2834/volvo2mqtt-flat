@@ -25,6 +25,13 @@ def _state_json():
             "error": flat.state["error"],
             "since": flat.state["since"],
             "token_expires_at": flat.state["token_expires_at"],
+            "login_at": flat.state["login_at"],
+            "login_expires_at": flat.state["login_expires_at"],
+            "login_expires_source": flat.state["login_expires_source"],
+            "login_days_left": flat.days_left(),
+            "token_warn_days": flat.TOKEN_WARN_DAYS,
+            "token_valid_days": flat.TOKEN_VALID_DAYS,
+            "vcc_keys": _vcc_key_status(volvo.vcc_api_keys),
             "last_update": flat.state["last_update"],
             "cars": cars,
             "history": hist,
@@ -38,6 +45,24 @@ def _state_json():
             "last_command": flat.state["last_command"],
         }
     return json.dumps(data, ensure_ascii=False, default=str)
+
+
+def _vcc_key_status(keys):
+    """VCC-API-Keys maskiert mit Zustand. Ein Ablaufdatum liefert Volvo für die Keys nicht."""
+    out = []
+    for k in list(keys or []):
+        key = str(k.get("key") or "")
+        until = k.get("extended_until")
+        if k.get("in_use"):
+            st = "in Benutzung"
+        elif not k.get("extended"):
+            st = "funktioniert"
+        elif until:
+            st = "Tageskontingent aufgebraucht bis " + until.strftime("%d.%m. %H:%M")
+        else:
+            st = "abgelehnt (ungültig?)"
+        out.append({"key": key[:4] + "…" + key[-4:] if len(key) > 8 else "…", "status": st})
+    return out
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -202,6 +227,7 @@ th{color:var(--mut);font-weight:500;font-size:13px}td.num{font-variant-numeric:t
 const $=id=>document.getElementById(id);let S=null,hours=24;
 const ST={running:['läuft','var(--ok)'],waiting_for_otp:['wartet auf OTP-Code','var(--warn)'],login_required:['Login nötig','var(--bad)'],error:['Fehler','var(--bad)'],starting:['startet','var(--mut)']};
 const fmtT=t=>t?new Date(t*1000).toLocaleString('de-DE',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'–';
+const fmtD=t=>t?new Date(t*1000).toLocaleDateString('de-DE',{day:'2-digit',month:'2-digit',year:'numeric'}):'–';
 const age=t=>{if(!t)return'';const m=Math.round((Date.now()/1000-t)/60);return m<1?'gerade eben':m<60?`vor ${m} min`:m<2880?`vor ${Math.round(m/60)} h`:`vor ${Math.round(m/1440)} Tagen`};
 const carTs=s=>s?Date.parse(s)/1000:null;
 async function post(p,b){const r=await fetch(p,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})});const j=await r.json();$('msg').textContent=j.msg;$('msg').style.color=j.ok?'var(--ok)':'var(--bad)';load()}
@@ -212,13 +238,21 @@ $('bKey').onclick=()=>{post('/api/vccapikey',{key:$('key').value});$('key').valu
 document.querySelectorAll('[data-h]').forEach(b=>b.onclick=()=>{hours=+b.dataset.h;draw()});
 const esc=x=>String(x).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
 function val(v){if(v===null||v===undefined)return'–';if(typeof v==='object')return JSON.stringify(v);if(typeof v==='number')return v.toLocaleString('de-DE');return String(v)}
+function loginCell(){const d=S.login_days_left;
+ if(d===null||d===undefined)return'<span class="hint">unbekannt – Login-Zeitpunkt nicht gespeichert. Nach dem nächsten OTP-Login („Login starten“) wird er angezeigt.</span>';
+ const col=d<0?'var(--bad)':d<=S.token_warn_days?'var(--warn)':'var(--ok)';
+ const txt=d<0?`seit ${-d} Tagen überfällig`:`in ${d} Tagen`;
+ const src=S.login_expires_source==='estimated'?` <span class="hint">(geschätzt: Login am ${fmtD(S.login_at)} + ${S.token_valid_days} Tage)</span>`:' <span class="hint">(laut Volvo)</span>';
+ return `<b style="color:${col}">${fmtD(S.login_expires_at)} – ${txt}</b>${src}`}
 function render(){
- const [t,c]=ST[S.status]||[S.status,'var(--mut)'];$('pill').textContent=t;$('pill').style.background=c;$('err').textContent=S.error||'';
+ const [t,c]=ST[S.status]||[S.status,'var(--mut)'];$('pill').textContent=t;$('pill').style.background=c;
+ const d=S.login_days_left,soon=S.status==='running'&&d!==null&&d!==undefined&&d<=S.token_warn_days;
+ $('err').textContent=S.error||(soon?(d<0?'Volvo-Login vermutlich abgelaufen – bitte neu einloggen':`Volvo-Login läuft in ${d} Tagen ab – bitte bald neu einloggen`):'');$('err').style.color=!S.error&&soon?'var(--warn)':'var(--mut)';
  const vin=S.vins[0]||Object.keys(S.cars)[0];const car=(S.cars[vin]||{values:{}}).values;
  const K=[['battery_charge_level','Ladestand'],['electric_range','Reichweite'],['charging_system_status','Laden'],['charging_connection_status','Stecker'],['odometer','Kilometerstand'],['average_energy_consumption','Ø Verbrauch']];
  $('kpis').innerHTML=K.filter(k=>car[k[0]]).map(([id,l])=>{const e=car[id];const ts=carTs(e.car_ts);const old=ts&&Date.now()/1000-ts>6*3600;
   return `<div class="kpi"><div class="l">${l}</div><div class="v">${esc(val(e.value))}<small style="font-size:14px;font-weight:400"> ${e.unit||''}</small></div><div class="t ${old?'old':''}">${ts?'Auto: '+age(ts):''}</div></div>`}).join('')||'<span class="hint">Noch keine Daten.</span>';
- $('meta').innerHTML=`<tr><th>MQTT-Präfix</th><td>${S.prefix}/${S.names[vin]||vin}/…</td></tr><tr><th>Letzte Abfrage</th><td>${fmtT(S.last_update)} ${age(S.last_update)}</td></tr><tr><th>Token gültig bis</th><td>${fmtT(S.token_expires_at)}</td></tr><tr><th>Status seit</th><td>${fmtT(S.since)}</td></tr>`+`<tr><th>Rechte für Befehle</th><td>${S.scopes?Object.entries(S.scopes).map(([n,ok])=>(ok?'✓ ':'✗ ')+n).join(' · '):'unbekannt (erst nach Login/Token-Erneuerung)'}</td></tr><tr><th>Letzter Befehl</th><td>${esc(S.last_command||'–')}</td></tr>`+(S.vccapikeys.length?`<tr><th>GUI-API-Keys</th><td>${S.vccapikeys.join(', ')}</td></tr>`:'');
+ $('meta').innerHTML=`<tr><th>MQTT-Präfix</th><td>${S.prefix}/${S.names[vin]||vin}/…</td></tr><tr><th>Letzte Abfrage</th><td>${fmtT(S.last_update)} ${age(S.last_update)}</td></tr><tr><th>Neuer Login nötig ab</th><td>${loginCell()}</td></tr><tr><th>Zugriffstoken</th><td>bis ${fmtT(S.token_expires_at)} <span class="hint">(erneuert sich automatisch alle 30 min)</span></td></tr>${S.vcc_keys.length?`<tr><th>VCC-API-Keys</th><td>${S.vcc_keys.map(k=>esc(k.key+': '+k.status)).join('<br>')}<br><span class="hint">Volvo meldet für die Keys kein Ablaufdatum.</span></td></tr>`:''}<tr><th>Status seit</th><td>${fmtT(S.since)}</td></tr>`+`<tr><th>Rechte für Befehle</th><td>${S.scopes?Object.entries(S.scopes).map(([n,ok])=>(ok?'✓ ':'✗ ')+n).join(' · '):'unbekannt (erst nach Login/Token-Erneuerung)'}</td></tr><tr><th>Letzter Befehl</th><td>${esc(S.last_command||'–')}</td></tr>`+(S.vccapikeys.length?`<tr><th>GUI-API-Keys</th><td>${S.vccapikeys.join(', ')}</td></tr>`:'');
  const rows=Object.entries(car).sort((a,b)=>a[0].localeCompare(b[0]));
  $('vals').innerHTML='<colgroup><col style="width:22%"><col style="width:34%"><col style="width:28%"><col style="width:16%"></colgroup><tr><th>Wert</th><th>Topic</th><th style="text-align:right">Inhalt</th><th>vom Auto</th></tr>'+rows.map(([id,e])=>{const ts=carTs(e.car_ts);const v=val(e.value)+' '+(e.unit||'');const lang=v.length>40;
   return `<tr><td>${esc(e.name)}</td><td style="color:var(--mut)">${esc(S.prefix+'/'+(S.names[vin]||vin)+'/'+id)}</td><td class="num"${lang?` title="${esc(v)}"`:''}>${lang?`<span class="lng">${esc(v)}</span>`:esc(v)}</td><td class="${ts&&Date.now()/1000-ts>6*3600?'old':''}">${ts?fmtT(ts):''}</td></tr>`}).join('');

@@ -3,6 +3,7 @@
 Erweiterte Fassung von [volvo2mqtt](https://github.com/Dielee/volvo2mqtt) (Dielee, MIT-Lizenz) mit:
 
 - **flachen MQTT-Topics** (`volvo/<Auto>/<wert>`, mit Zeitstempel des Autos) für ioBroker & Co.
+- **Login-Ablauf**: MQTT `volvo/token_expires`, `volvo/token_expires_in_days`, Anzeige in der GUI, Warnung im Log vor nötigem Neu-Login
 - **Web-GUI** (Port 8099): Status, OTP-Login, Token/VCC-API-Key, Befehlsrechte, letzter Befehl, Werte, 14-Tage-Verlauf, Protokoll
 - **Konfiguration über einfache Umgebungsvariablen** (siehe `docker-compose.yml`)
 - Login-Fix für den neuen Volvo-Login (Okt. 2026), kein Absturz bei abgelaufenem Token, MQTT-Wiederverbindung
